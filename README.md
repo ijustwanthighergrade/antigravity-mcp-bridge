@@ -3,7 +3,7 @@
 [![CI](https://github.com/ijustwanthighergrade/antigravity-mcp-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/ijustwanthighergrade/antigravity-mcp-bridge/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-跨專案共用的本地 MCP Server，讓 **Codex CLI**（或其他支援 MCP stdio 的代理）能像呼叫原生工具一樣穩定指揮 **Google Antigravity CLI (`agy`)**。
+跨專案、跨平台的本地 **MCP（Model Context Protocol）Server**，讓任何支援 MCP stdio 的 AI 開發工具（**Codex CLI**、**Claude Code**、**Cursor**、**VS Code Copilot**、**Windsurf**、**Cline / Roo Code**、**Claude Desktop** 等）都能像呼叫原生工具一樣穩定指揮 **Google Antigravity CLI (`agy`)**。
 
 ## 功能一覽
 
@@ -19,7 +19,7 @@
 - Python 3.11+
 - [uv](https://docs.astral.sh/uv/)
 - 已安裝並完成登入的 Google Antigravity CLI（`agy`）
-- Codex CLI（或其他 MCP client）
+- 任一支援 MCP stdio 的 Client（Codex CLI、Claude Code、Cursor、VS Code、Windsurf 等）
 
 ## 安裝
 
@@ -48,13 +48,17 @@ $env:AGY_RUN_LIVE_TESTS = "1"
 uv run pytest tests/test_live_integration.py -v
 ```
 
-## Codex 設定（`~/.codex/config.toml`）
+## 接入各種 MCP Client
 
-將以下設定加入你的 Codex 設定檔（完整範本見 [`examples/codex-config.toml`](examples/codex-config.toml)），並把 `<PATH_TO_AGY_MCP>` 與 `<PATH_TO_YOUR_PROJECTS>` 換成你的本機實際路徑。
+> 以下範例中的 `<PATH_TO_AGY_MCP>` 請替換為本專案的實際絕對路徑，`<PATH_TO_YOUR_PROJECTS>` 替換為你允許操作的專案根目錄。  
+> Windows 下的虛擬環境 Python 路徑為 `<PATH_TO_AGY_MCP>\.venv\Scripts\python.exe`；macOS / Linux 為 `<PATH_TO_AGY_MCP>/.venv/bin/python`。
 
-### macOS / Linux
+### 1. Codex CLI（`~/.codex/config.toml`）
+
+完整範本見 [`examples/codex-config.toml`](examples/codex-config.toml)：
 
 ```toml
+# macOS / Linux（Windows 請改用 .venv\Scripts\python.exe 與反斜線路徑）
 [mcp_servers.agy]
 command = "<PATH_TO_AGY_MCP>/.venv/bin/python"
 args = ["<PATH_TO_AGY_MCP>/src/agy_mcp/server.py"]
@@ -69,28 +73,69 @@ AGY_ALLOW_UNSANDBOXED = "false"
 AGY_DEFAULT_TIMEOUT_SEC = "300"
 ```
 
-### Windows
+- **建議加裝 Codex 派工 Skill**：將 [`examples/codex-skill-agy-delegation.md`](examples/codex-skill-agy-delegation.md) 複製為 `~/.codex/skills/agy-delegation/SKILL.md`。
+- **提示**：Codex 預設 `tool_timeout_sec` 為 60 秒，建議調高到 `600.0` 以上；超過 10 分鐘的大型任務建議改用 `agy_start_job` + `agy_job_status`。
 
-```toml
-[mcp_servers.agy]
-command = '<PATH_TO_AGY_MCP>\.venv\Scripts\python.exe'
-args = ['<PATH_TO_AGY_MCP>\src\agy_mcp\server.py']
-startup_timeout_sec = 30.0
-tool_timeout_sec = 600.0
+### 2. Claude Code
 
-[mcp_servers.agy.env]
-# 選填：若 agy.exe 不在 PATH 中才需要明確指定
-# AGY_BIN = 'C:\Users\<YOU>\AppData\Local\agy\bin\agy.exe'
-AGY_ALLOWED_ROOTS = '<PATH_TO_YOUR_PROJECTS>'
-AGY_ALLOW_UNSANDBOXED = "false"
-AGY_DEFAULT_TIMEOUT_SEC = "300"
+可用 CLI 一行加入，或在專案根目錄建立 `.mcp.json`（見 [`examples/mcp-servers.json`](examples/mcp-servers.json)）：
+
+```bash
+# macOS / Linux
+claude mcp add agy \
+  -e AGY_ALLOWED_ROOTS="<PATH_TO_YOUR_PROJECTS>" \
+  -e AGY_ALLOW_UNSANDBOXED="false" \
+  -- "<PATH_TO_AGY_MCP>/.venv/bin/python" "<PATH_TO_AGY_MCP>/src/agy_mcp/server.py"
 ```
 
-> **提示**：Codex 預設 `tool_timeout_sec` 為 60 秒，建議調高到 `600.0` 以上；超過 10 分鐘的大型任務建議請 Codex 改用 `agy_start_job` + `agy_job_status`。
+```powershell
+# Windows PowerShell
+claude mcp add agy `
+  -e AGY_ALLOWED_ROOTS="<PATH_TO_YOUR_PROJECTS>" `
+  -e AGY_ALLOW_UNSANDBOXED="false" `
+  -- "<PATH_TO_AGY_MCP>\.venv\Scripts\python.exe" "<PATH_TO_AGY_MCP>\src\agy_mcp\server.py"
+```
 
-### 安裝 Codex 派工指引（Skill）
+### 3. Cursor / Windsurf / Cline / Roo Code / Claude Desktop
 
-將 [`examples/codex-skill-agy-delegation.md`](examples/codex-skill-agy-delegation.md) 複製為 `~/.codex/skills/agy-delegation/SKILL.md`，讓 Codex 自動知道何時呼叫 `agy_review`、`agy_run`、`agy_resume` 與驗收 `changed_files`。
+在對應的 MCP 設定檔（如 `.cursor/mcp.json`、`claude_desktop_config.json`）加入標準 `mcpServers` 區塊（完整範本見 [`examples/mcp-servers.json`](examples/mcp-servers.json)）：
+
+```json
+{
+  "mcpServers": {
+    "agy": {
+      "command": "<PATH_TO_AGY_MCP>/.venv/bin/python",
+      "args": ["<PATH_TO_AGY_MCP>/src/agy_mcp/server.py"],
+      "env": {
+        "AGY_ALLOWED_ROOTS": "<PATH_TO_YOUR_PROJECTS>",
+        "AGY_ALLOW_UNSANDBOXED": "false",
+        "AGY_DEFAULT_TIMEOUT_SEC": "300"
+      }
+    }
+  }
+}
+```
+
+### 4. VS Code Copilot（`.vscode/mcp.json`）
+
+完整範本見 [`examples/vscode-mcp.json`](examples/vscode-mcp.json)：
+
+```json
+{
+  "servers": {
+    "agy": {
+      "type": "stdio",
+      "command": "<PATH_TO_AGY_MCP>/.venv/bin/python",
+      "args": ["<PATH_TO_AGY_MCP>/src/agy_mcp/server.py"],
+      "env": {
+        "AGY_ALLOWED_ROOTS": "<PATH_TO_YOUR_PROJECTS>",
+        "AGY_ALLOW_UNSANDBOXED": "false",
+        "AGY_DEFAULT_TIMEOUT_SEC": "300"
+      }
+    }
+  }
+}
+```
 
 ## 環境變數說明
 
@@ -109,8 +154,9 @@ AGY_DEFAULT_TIMEOUT_SEC = "300"
 
 ## 疑難排解
 
-- **Codex 啟動 MCP 超時**：確認 `command` 直接指向虛擬環境內的 `python`（不要用 `uvx` 每次啟動抓套件），並確認 `startup_timeout_sec >= 30.0`。
-- **`POLICY_ERROR: outside AGY_ALLOWED_ROOTS`**：將新的專案根目錄加入 `AGY_ALLOWED_ROOTS`（Windows 用 `;`、macOS/Linux 用 `:` 分隔）後重啟 Codex。
+- **Client 啟動 MCP 超時**：確認 `command` 直接指向虛擬環境內的 `python`（不要用 `uvx` 每次啟動抓套件），並確認 client 的 startup timeout 足夠（建議 >= 30 秒）。
+- **工具呼叫遇到 Client Timeout**：不同 MCP client 預設單次工具呼叫超時不同（例如 60 秒）；若無法調高該 client 的超時設定，請優先使用 `agy_start_job` + `agy_job_status` 非同步輪詢。
+- **`POLICY_ERROR: outside AGY_ALLOWED_ROOTS`**：將新的專案根目錄加入 `AGY_ALLOWED_ROOTS`（Windows 用 `;`、macOS/Linux 用 `:` 分隔）後重啟 MCP client。
 - **檢視歷史呼叫與用量紀錄**：查看 `<AGY_LOG_DIR>/calls.jsonl`（預設位於專案內的 `logs/calls.jsonl`）。
 
 ## License

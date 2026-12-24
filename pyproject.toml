@@ -1,7 +1,7 @@
 [project]
 name = "agy-mcp"
 version = "0.1.0"
-description = "Local MCP server allowing Codex CLI to orchestrate Google Antigravity CLI (agy)."
+description = "Local MCP server bridge allowing Codex CLI, Claude Code, Cursor, VS Code, and other MCP clients to orchestrate Google Antigravity CLI (agy)."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.11"

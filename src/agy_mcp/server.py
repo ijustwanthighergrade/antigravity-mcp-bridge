@@ -1,4 +1,4 @@
-"""MCPServer exposing Google Antigravity CLI (agy) tools to Codex."""
+"""MCPServer exposing Google Antigravity CLI (agy) tools to any MCP stdio client."""
 
 from __future__ import annotations
 

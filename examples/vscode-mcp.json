@@ -1,0 +1,16 @@
+{
+  "servers": {
+    "agy": {
+      "type": "stdio",
+      "command": "<PATH_TO_AGY_MCP>/.venv/bin/python",
+      "args": ["<PATH_TO_AGY_MCP>/src/agy_mcp/server.py"],
+      "env": {
+        "AGY_ALLOWED_ROOTS": "<PATH_TO_YOUR_PROJECTS>",
+        "AGY_ALLOW_UNSANDBOXED": "false",
+        "AGY_DEFAULT_TIMEOUT_SEC": "300",
+        "AGY_MAX_TIMEOUT_SEC": "1800",
+        "AGY_MAX_CONCURRENT_JOBS": "4"
+      }
+    }
+  }
+}
