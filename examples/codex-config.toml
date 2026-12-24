@@ -1,0 +1,33 @@
+# Copy this snippet into your Codex config (~/.codex/config.toml)
+# and replace <PATH_TO_AGY_MCP> and <PATH_TO_YOUR_PROJECTS> with your local paths.
+
+# --- Windows example ---
+[mcp_servers.agy]
+command = '<PATH_TO_AGY_MCP>\.venv\Scripts\python.exe'
+args = ['<PATH_TO_AGY_MCP>\src\agy_mcp\server.py']
+startup_timeout_sec = 30.0
+tool_timeout_sec = 600.0
+
+[mcp_servers.agy.env]
+# Optional: only needed if `agy` is not on PATH
+# AGY_BIN = 'C:\Users\<YOU>\AppData\Local\agy\bin\agy.exe'
+# Multiple roots separated by ';' on Windows (or ':' on macOS/Linux)
+AGY_ALLOWED_ROOTS = '<PATH_TO_YOUR_PROJECTS>'
+AGY_ALLOW_UNSANDBOXED = "false"
+AGY_DEFAULT_TIMEOUT_SEC = "300"
+AGY_MAX_TIMEOUT_SEC = "1800"
+AGY_MAX_CONCURRENT_JOBS = "4"
+
+# --- macOS / Linux example ---
+# [mcp_servers.agy]
+# command = "<PATH_TO_AGY_MCP>/.venv/bin/python"
+# args = ["<PATH_TO_AGY_MCP>/src/agy_mcp/server.py"]
+# startup_timeout_sec = 30.0
+# tool_timeout_sec = 600.0
+#
+# [mcp_servers.agy.env]
+# AGY_ALLOWED_ROOTS = "/path/to/projects:/path/to/other-workspace"
+# AGY_ALLOW_UNSANDBOXED = "false"
+# AGY_DEFAULT_TIMEOUT_SEC = "300"
+# AGY_MAX_TIMEOUT_SEC = "1800"
+# AGY_MAX_CONCURRENT_JOBS = "4"

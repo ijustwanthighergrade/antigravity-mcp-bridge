@@ -1,0 +1,35 @@
+[project]
+name = "agy-mcp"
+version = "0.1.0"
+description = "Local MCP server allowing Codex CLI to orchestrate Google Antigravity CLI (agy)."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=1.9.0",
+]
+
+[project.urls]
+Repository = "https://github.com/ijustwanthighergrade/antigravity-mcp-bridge"
+Issues = "https://github.com/ijustwanthighergrade/antigravity-mcp-bridge/issues"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.25.0",
+]
+
+[project.scripts]
+agy-mcp = "agy_mcp.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agy_mcp"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
