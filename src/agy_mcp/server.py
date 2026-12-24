@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import sys
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 from mcp_types import ToolAnnotations
 
 from agy_mcp import __version__
@@ -14,11 +15,25 @@ from agy_mcp.config import PolicyError, RUN_MODES, ServerConfig, VALID_MODES
 from agy_mcp.jobs import JobManager
 from agy_mcp.runner import (
     AgyRequest,
+    ProgressUpdate,
     execute_agy,
     list_agy_models,
     normalize_json_schema,
     validate_add_dirs,
 )
+
+
+def _make_progress_reporter(ctx: Context | None):
+    if ctx is None:
+        return None
+
+    async def _report(update: ProgressUpdate) -> None:
+        try:
+            await ctx.report_progress(float(update.step), None, update.message)
+        except Exception:
+            pass
+
+    return _report
 
 
 def create_server(config: ServerConfig | None = None) -> tuple[MCPServer, ServerConfig, JobManager]:
@@ -77,12 +92,14 @@ def create_server(config: ServerConfig | None = None) -> tuple[MCPServer, Server
         add_dirs: list[str] | None = None,
         json_schema: str | dict[str, Any] | None = None,
         timeout_sec: int | None = None,
+        ctx: Context | None = None,
     ) -> dict[str, Any]:
         """Run an Antigravity implementation/coding task in the specified working directory.
 
         Defaults to mode='auto' with sandbox=True so Antigravity can edit files and run safe tests.
         Use mode='accept-edits' if you want file edits only without shell commands.
-        Returns conversation_id, response, changed_files (from git status), duration_seconds, and usage.
+        Streams live MCP progress notifications while running and returns conversation_id, response,
+        changed_files (from git status), duration_seconds, and usage.
         """
         try:
             clean_prompt = cfg.validate_prompt(prompt)
@@ -119,7 +136,7 @@ def create_server(config: ServerConfig | None = None) -> tuple[MCPServer, Server
             json_schema=schema_str,
             timeout_sec=chosen_timeout,
         )
-        res = await execute_agy(cfg, req)
+        res = await execute_agy(cfg, req, on_progress=_make_progress_reporter(ctx))
         audit.record(
             tool="agy_run",
             cwd=str(cwd_path),
@@ -148,11 +165,12 @@ def create_server(config: ServerConfig | None = None) -> tuple[MCPServer, Server
         add_dirs: list[str] | None = None,
         json_schema: str | dict[str, Any] | None = None,
         timeout_sec: int | None = None,
+        ctx: Context | None = None,
     ) -> dict[str, Any]:
         """Run a read-only Antigravity planning, research, or code-review task.
 
         Uses agy's strict default read-only headless permissions + sandbox and instructs Antigravity
-        to reply directly inline without modifying files.
+        to reply directly inline without modifying files. Streams live progress notifications.
         """
         try:
             clean_prompt = cfg.validate_prompt(prompt)
@@ -187,7 +205,7 @@ def create_server(config: ServerConfig | None = None) -> tuple[MCPServer, Server
             json_schema=schema_str,
             timeout_sec=chosen_timeout,
         )
-        res = await execute_agy(cfg, req)
+        res = await execute_agy(cfg, req, on_progress=_make_progress_reporter(ctx))
         audit.record(
             tool="agy_review",
             cwd=str(cwd_path),
@@ -218,6 +236,7 @@ def create_server(config: ServerConfig | None = None) -> tuple[MCPServer, Server
         sandbox: bool = True,
         json_schema: str | dict[str, Any] | None = None,
         timeout_sec: int | None = None,
+        ctx: Context | None = None,
     ) -> dict[str, Any]:
         """Continue an existing Antigravity conversation by conversation_id for follow-up fixes or questions."""
         if not conversation_id or not conversation_id.strip():
@@ -269,7 +288,7 @@ def create_server(config: ServerConfig | None = None) -> tuple[MCPServer, Server
             json_schema=schema_str,
             timeout_sec=chosen_timeout,
         )
-        res = await execute_agy(cfg, req)
+        res = await execute_agy(cfg, req, on_progress=_make_progress_reporter(ctx))
         audit.record(
             tool="agy_resume",
             cwd=str(cwd_path),
@@ -305,7 +324,7 @@ def create_server(config: ServerConfig | None = None) -> tuple[MCPServer, Server
         """Start an Antigravity task asynchronously in the background and return a job_id immediately.
 
         Ideal for long tasks (>5 min) or running multiple Antigravity workers in parallel worktrees.
-        Poll progress with agy_job_status(job_id) or stop with agy_cancel_job(job_id).
+        Poll live progress and final results with agy_job_status(job_id) or stop with agy_cancel_job(job_id).
         """
         try:
             clean_prompt = cfg.validate_prompt(prompt)
@@ -342,7 +361,7 @@ def create_server(config: ServerConfig | None = None) -> tuple[MCPServer, Server
         )
     )
     async def agy_job_status(job_id: str | None = None) -> dict[str, Any]:
-        """Check status and retrieve full output of a background job, or omit job_id to list recent jobs."""
+        """Check live progress and retrieve full output of a background job, or omit job_id to list recent jobs."""
         return jobs.get_status(job_id)
 
     @mcp.tool(
@@ -354,7 +373,7 @@ def create_server(config: ServerConfig | None = None) -> tuple[MCPServer, Server
         )
     )
     async def agy_cancel_job(job_id: str) -> dict[str, Any]:
-        """Cancel a running background job and terminate its agy.exe process tree."""
+        """Cancel a running background job and terminate its agy process tree."""
         return await jobs.cancel_job(job_id)
 
     @mcp.tool(
@@ -383,7 +402,20 @@ def create_server(config: ServerConfig | None = None) -> tuple[MCPServer, Server
     return mcp, cfg, jobs
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    cli_args = sys.argv[1:] if argv is None else argv
+    if cli_args:
+        from agy_mcp.setup_cli import build_cli_parser, run_doctor, run_setup
+
+        parser = build_cli_parser()
+        parsed = parser.parse_args(cli_args)
+        if parsed.subcommand == "setup":
+            raise SystemExit(run_setup(parsed))
+        if parsed.subcommand == "doctor":
+            raise SystemExit(run_doctor(parsed))
+        parser.print_help()
+        raise SystemExit(0)
+
     mcp, _, _ = create_server()
     mcp.run(transport="stdio")
 

@@ -50,6 +50,9 @@ async def test_mcp_stdio_handshake_lists_all_tools_and_enforces_policy(tmp_path:
             tools_resp = await session.list_tools()
             tool_names = {tool.name for tool in tools_resp.tools}
             assert tool_names == EXPECTED_TOOLS
+            for tool in tools_resp.tools:
+                props = (tool.input_schema or {}).get("properties", {})
+                assert "ctx" not in props, f"Internal MCP Context leaked into schema for {tool.name}"
 
             # Call agy_info without invoking external agy models
             info_res = await session.call_tool("agy_info", {"include_models": False})

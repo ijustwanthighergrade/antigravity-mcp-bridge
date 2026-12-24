@@ -15,6 +15,7 @@ from agy_mcp.audit import AuditLogger
 from agy_mcp.config import ServerConfig
 from agy_mcp.runner import (
     AgyRequest,
+    ProgressUpdate,
     TEMP_PROMPT_DIR_NAME,
     build_agy_argv,
     diff_git_snapshots,
@@ -22,6 +23,7 @@ from agy_mcp.runner import (
     git_status_snapshot,
     normalize_json_schema,
     parse_agy_json_output,
+    parse_stream_event,
 )
 
 
@@ -46,7 +48,7 @@ def test_build_agy_argv_includes_all_flags_without_shell(tmp_path: Path) -> None
     assert argv[0] == fake_bin
     assert "-p" in argv
     assert argv[argv.index("-p") + 1] == 'Fix "quotes" & $(whoami)'
-    assert "--output-format" in argv and argv[argv.index("--output-format") + 1] == "json"
+    assert "--output-format" in argv and argv[argv.index("--output-format") + 1] == "stream-json"
     assert "--mode" in argv and argv[argv.index("--mode") + 1] == "auto"
     assert "--sandbox" in argv
     assert "--conversation" in argv and argv[argv.index("--conversation") + 1] == "conv-123"
@@ -226,4 +228,53 @@ time.sleep(60)
     assert res["ok"] is False
     assert res["status"] == "TIMEOUT"
     assert "timed out" in (res["error"] or "")
+
+
+@pytest.mark.asyncio
+async def test_execute_agy_streams_progress_events_and_parses_result(tmp_path: Path) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    fake_agy = _create_fake_agy_script(
+        tmp_path,
+        """
+import json, sys
+events = [
+    {"event": "init", "conversation_id": "conv-stream-1", "init": {"cwd": "."}},
+    {"event": "step_update", "step_update": {"conversation_id": "conv-stream-1", "step_index": 1, "state": "ACTIVE", "step_type": "tool", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": "pytest -v"}}}},
+    {"event": "step_update", "step_update": {"conversation_id": "conv-stream-1", "step_index": 1, "state": "DONE", "step_type": "tool", "tool_name": "run_command", "duration_seconds": 1.2}},
+    {"event": "step_update", "step_update": {"conversation_id": "conv-stream-1", "step_index": 2, "state": "ACTIVE", "step_type": "agent_response", "text_delta": "Hello "}},
+    {"event": "step_update", "step_update": {"conversation_id": "conv-stream-1", "step_index": 2, "state": "ACTIVE", "step_type": "agent_response", "text_delta": "world"}},
+    {"event": "step_update", "step_update": {"conversation_id": "conv-stream-1", "step_index": 2, "state": "DONE", "step_type": "agent_response", "duration_seconds": 0.4}},
+    {"event": "result", "result": {"conversation_id": "conv-stream-1", "status": "SUCCESS", "response": "Hello world", "duration_seconds": 1.6, "num_turns": 1, "usage": {"total_tokens": 42}}},
+]
+for ev in events:
+    print(json.dumps(ev), flush=True)
+""",
+    )
+    cfg = ServerConfig.from_env({"AGY_BIN": fake_agy, "AGY_LOG_DIR": "off"})
+    updates: list[ProgressUpdate] = []
+
+    async def on_progress(update: ProgressUpdate) -> None:
+        updates.append(update)
+
+    res = await execute_agy(cfg, AgyRequest(prompt="test stream", cwd=work, mode="readonly"), on_progress=on_progress)
+    assert res["ok"] is True
+    assert res["conversation_id"] == "conv-stream-1"
+    assert res["response"] == "Hello world"
+    assert res["usage"] == {"total_tokens": 42}
+    # Verify init, tool start, tool done, single drafting start (not per-delta!), and model turn done
+    messages = [u.message for u in updates]
+    assert len(messages) == 5
+    assert "Initialized Antigravity session" in messages[0]
+    assert "running run_command (pytest -v)" in messages[1]
+    assert "completed run_command (1.2s)" in messages[2]
+    assert "drafting response" in messages[3]
+    assert "model turn completed" in messages[4]
+
+
+def test_parse_stream_event_handles_non_json_lines() -> None:
+    seen: set[int] = set()
+    assert parse_stream_event("plain log line", seen) == (None, None, None)
+    assert parse_stream_event("{malformed", seen) == (None, None, None)
+
 

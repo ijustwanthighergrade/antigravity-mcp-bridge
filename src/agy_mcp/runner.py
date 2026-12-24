@@ -1,8 +1,9 @@
-"""Subprocess execution, output parsing, git diff detection, and cleanup for agy.exe."""
+"""Subprocess execution, stream-json live progress, git diff detection, and cleanup for agy."""
 
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import os
 import shutil
@@ -10,12 +11,13 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 from agy_mcp.config import PolicyError, ServerConfig
 
 TEMP_PROMPT_DIR_NAME = ".agy-mcp-tmp"
 MAX_STDERR_CHARS = 2000
+STREAM_READ_LIMIT = 16 * 1024 * 1024  # 16 MiB per NDJSON line
 READONLY_PROMPT_PREFIX = (
     "READ-ONLY MODE: Do not create, modify, or delete any files, and do not create an "
     "implementation_plan.md artifact or ask for plan approval. Provide your complete answer directly "
@@ -38,6 +40,18 @@ class AgyRequest:
     disable_slash_commands: bool = False
 
 
+@dataclass(frozen=True)
+class ProgressUpdate:
+    step: int
+    message: str
+    conversation_id: str | None = None
+    tool_name: str | None = None
+    state: str | None = None
+
+
+ProgressCallback = Callable[[ProgressUpdate], Awaitable[None] | None]
+
+
 def normalize_json_schema(schema: str | dict[str, Any] | None) -> str | None:
     if schema is None:
         return None
@@ -53,14 +67,15 @@ def build_agy_argv(
     config: ServerConfig,
     request: AgyRequest,
     effective_prompt: str,
+    output_format: str = "stream-json",
 ) -> list[str]:
-    """Construct argv list for agy.exe without shell interpolation."""
+    """Construct argv list for agy without shell interpolation."""
     argv: list[str] = [
         config.agy_bin,
         "-p",
         effective_prompt,
         "--output-format",
-        "json",
+        output_format,
         "--print-timeout",
         f"{request.timeout_sec}s",
     ]
@@ -87,10 +102,28 @@ def build_agy_argv(
 
 
 def parse_agy_json_output(stdout: str) -> dict[str, Any] | None:
-    """Parse agy --output-format json output, tolerating leading/trailing log lines."""
+    """Parse agy json or stream-json output, tolerating leading/trailing log lines."""
     text = stdout.strip()
     if not text:
         return None
+
+    # Check stream-json NDJSON lines first for a {"event": "result", "result": {...}} envelope.
+    last_result: dict[str, Any] | None = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("{"):
+            continue
+        try:
+            obj = json.loads(stripped)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict):
+            if obj.get("event") == "result" and isinstance(obj.get("result"), dict):
+                last_result = obj["result"]
+            elif "event" not in obj and ("status" in obj or "response" in obj or "conversation_id" in obj):
+                last_result = obj
+    if last_result is not None:
+        return last_result
 
     try:
         parsed = json.loads(text)
@@ -110,11 +143,159 @@ def parse_agy_json_output(stdout: str) -> dict[str, Any] | None:
         try:
             obj, end_idx = decoder.raw_decode(text, brace)
             if isinstance(obj, dict):
-                last_obj = obj
+                if obj.get("event") == "result" and isinstance(obj.get("result"), dict):
+                    last_obj = obj["result"]
+                else:
+                    last_obj = obj
             idx = end_idx
         except json.JSONDecodeError:
             idx = brace + 1
     return last_obj
+
+
+def _summarize_tool_target(tool_info: Any) -> str:
+    if not isinstance(tool_info, dict):
+        return ""
+    params = tool_info.get("parameters")
+    if not isinstance(params, dict):
+        return ""
+    for key in ("Path", "TargetFile", "FilePath", "DirectoryPath", "CommandLine", "Query", "query"):
+        val = params.get(key)
+        if isinstance(val, str) and val.strip():
+            compact = " ".join(val.split())
+            if len(compact) > 60:
+                compact = compact[:57] + "..."
+            return f" ({compact})"
+    return ""
+
+
+def parse_stream_event(
+    raw_line: str,
+    seen_active_responses: set[int],
+) -> tuple[ProgressUpdate | None, dict[str, Any] | None, str | None]:
+    """Parse one line of agy stream-json output.
+
+    Returns (progress_update, final_result_dict, discovered_conversation_id).
+    """
+    stripped = raw_line.strip()
+    if not stripped.startswith("{"):
+        return None, None, None
+    try:
+        obj = json.loads(stripped)
+    except json.JSONDecodeError:
+        return None, None, None
+    if not isinstance(obj, dict):
+        return None, None, None
+
+    event = obj.get("event")
+    if event == "init":
+        conv_id = obj.get("conversation_id")
+        short_id = conv_id[:8] if isinstance(conv_id, str) and conv_id else "unknown"
+        return (
+            ProgressUpdate(
+                step=0,
+                message=f"Initialized Antigravity session ({short_id})",
+                conversation_id=conv_id if isinstance(conv_id, str) else None,
+                state="INIT",
+            ),
+            None,
+            conv_id if isinstance(conv_id, str) else None,
+        )
+
+    if event == "step_update":
+        su = obj.get("step_update")
+        if not isinstance(su, dict):
+            return None, None, None
+        conv_id = su.get("conversation_id") if isinstance(su.get("conversation_id"), str) else None
+        step_idx = int(su.get("step_index") or 0)
+        state = str(su.get("state") or "")
+        step_type = str(su.get("step_type") or "")
+
+        if step_type == "tool":
+            tool_name = str(su.get("tool_name") or "tool")
+            target = _summarize_tool_target(su.get("tool_info"))
+            if state == "ACTIVE":
+                return (
+                    ProgressUpdate(
+                        step=step_idx,
+                        message=f"Step {step_idx}: running {tool_name}{target}",
+                        conversation_id=conv_id,
+                        tool_name=tool_name,
+                        state=state,
+                    ),
+                    None,
+                    conv_id,
+                )
+            if state == "DONE":
+                dur = su.get("duration_seconds")
+                dur_part = f" ({dur:.1f}s)" if isinstance(dur, (int, float)) else ""
+                return (
+                    ProgressUpdate(
+                        step=step_idx,
+                        message=f"Step {step_idx}: completed {tool_name}{dur_part}",
+                        conversation_id=conv_id,
+                        tool_name=tool_name,
+                        state=state,
+                    ),
+                    None,
+                    conv_id,
+                )
+            return None, None, conv_id
+
+        if step_type == "agent_response":
+            # Avoid emitting a progress event for every token text_delta; report start & completion once.
+            if state == "ACTIVE" and step_idx not in seen_active_responses:
+                seen_active_responses.add(step_idx)
+                return (
+                    ProgressUpdate(
+                        step=step_idx,
+                        message=f"Step {step_idx}: drafting response",
+                        conversation_id=conv_id,
+                        state=state,
+                    ),
+                    None,
+                    conv_id,
+                )
+            if state == "DONE":
+                dur = su.get("duration_seconds")
+                dur_part = f" ({dur:.1f}s)" if isinstance(dur, (int, float)) else ""
+                return (
+                    ProgressUpdate(
+                        step=step_idx,
+                        message=f"Step {step_idx}: model turn completed{dur_part}",
+                        conversation_id=conv_id,
+                        state=state,
+                    ),
+                    None,
+                    conv_id,
+                )
+            return None, None, conv_id
+
+        return None, None, conv_id
+
+    if event == "result" and isinstance(obj.get("result"), dict):
+        res = obj["result"]
+        conv_id = res.get("conversation_id") if isinstance(res.get("conversation_id"), str) else None
+        return None, res, conv_id
+
+    # Fallback: single plain JSON object (e.g. non-streaming agy or mock script)
+    if event is None and ("status" in obj or "response" in obj):
+        conv_id = obj.get("conversation_id") if isinstance(obj.get("conversation_id"), str) else None
+        return None, obj, conv_id
+
+    return None, None, None
+
+
+async def _emit_progress(callback: ProgressCallback | None, update: ProgressUpdate) -> None:
+    if callback is None:
+        return
+    try:
+        maybe_coro = callback(update)
+        if inspect.isawaitable(maybe_coro):
+            await maybe_coro
+    except Exception:
+        # Progress reporting must never interrupt tool execution
+        pass
 
 
 def _tail_text(text: str, limit: int = MAX_STDERR_CHARS) -> str:
@@ -232,7 +413,6 @@ def diff_git_snapshots(
             status = curr[0].strip() or "M"
             changed.append(f"{status} {path}")
         elif curr is None and prev is not None:
-            # File was dirty before and is now clean (e.g. reverted or committed)
             changed.append(f"CLEARED {path}")
     return changed
 
@@ -264,8 +444,60 @@ def _cleanup_prompt_file(prompt_file: Path | None) -> None:
         pass
 
 
-async def execute_agy(config: ServerConfig, request: AgyRequest) -> dict[str, Any]:
-    """Run agy.exe once and return a structured result dict."""
+async def _stream_process_output(
+    proc: asyncio.subprocess.Process,
+    on_progress: ProgressCallback | None,
+) -> tuple[str, str, dict[str, Any] | None, str | None]:
+    """Read stdout NDJSON stream line-by-line while draining stderr concurrently."""
+    stdout_lines: list[str] = []
+    seen_active_responses: set[int] = set()
+    final_result: dict[str, Any] | None = None
+    discovered_conv_id: str | None = None
+
+    async def _read_stdout() -> None:
+        nonlocal final_result, discovered_conv_id
+        assert proc.stdout is not None
+        while True:
+            raw_bytes = await proc.stdout.readline()
+            if not raw_bytes:
+                break
+            line = raw_bytes.decode("utf-8", errors="replace")
+            stdout_lines.append(line)
+            progress, result_obj, conv_id = parse_stream_event(line, seen_active_responses)
+            if conv_id:
+                discovered_conv_id = conv_id
+            if progress is not None:
+                await _emit_progress(on_progress, progress)
+            if result_obj is not None:
+                final_result = result_obj
+
+    async def _read_stderr() -> str:
+        assert proc.stderr is not None
+        data = await proc.stderr.read()
+        return data.decode("utf-8", errors="replace")
+
+    stderr_task = asyncio.create_task(_read_stderr())
+    try:
+        await _read_stdout()
+        stderr_text = await stderr_task
+        await proc.wait()
+    except BaseException:
+        stderr_task.cancel()
+        try:
+            await stderr_task
+        except (asyncio.CancelledError, Exception):
+            pass
+        raise
+
+    return "".join(stdout_lines), stderr_text, final_result, discovered_conv_id
+
+
+async def execute_agy(
+    config: ServerConfig,
+    request: AgyRequest,
+    on_progress: ProgressCallback | None = None,
+) -> dict[str, Any]:
+    """Run agy once with stream-json progress reporting and return a structured result dict."""
     started = time.monotonic()
     before_git = await git_status_snapshot(request.cwd)
 
@@ -279,7 +511,7 @@ async def execute_agy(config: ServerConfig, request: AgyRequest) -> dict[str, An
     if len(full_prompt) > config.long_prompt_threshold:
         effective_prompt, prompt_file = _prepare_prompt_file(request.cwd, full_prompt)
 
-    argv = build_agy_argv(config, request, effective_prompt)
+    argv = build_agy_argv(config, request, effective_prompt, output_format="stream-json")
     proc: asyncio.subprocess.Process | None = None
 
     try:
@@ -290,6 +522,7 @@ async def execute_agy(config: ServerConfig, request: AgyRequest) -> dict[str, An
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 stdin=asyncio.subprocess.DEVNULL,
+                limit=STREAM_READ_LIMIT,
             )
         except FileNotFoundError:
             return {
@@ -316,10 +549,13 @@ async def execute_agy(config: ServerConfig, request: AgyRequest) -> dict[str, An
                 "error": f"Failed to launch agy: {exc}",
             }
 
-        # Give agy --print-timeout a 15s grace period to flush its JSON output before hard kill
+        # Give agy --print-timeout a 15s grace period to flush its final result event before hard kill
         hard_timeout = request.timeout_sec + 15
         try:
-            stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=hard_timeout)
+            stdout_text, stderr_text, streamed_result, discovered_conv_id = await asyncio.wait_for(
+                _stream_process_output(proc, on_progress),
+                timeout=hard_timeout,
+            )
         except asyncio.TimeoutError:
             await terminate_process_tree(proc)
             after_git = await git_status_snapshot(request.cwd) if before_git is not None else None
@@ -338,9 +574,7 @@ async def execute_agy(config: ServerConfig, request: AgyRequest) -> dict[str, An
             await terminate_process_tree(proc)
             raise
 
-        stdout_text = stdout_b.decode("utf-8", errors="replace")
-        stderr_text = stderr_b.decode("utf-8", errors="replace")
-        parsed = parse_agy_json_output(stdout_text)
+        parsed = streamed_result if streamed_result is not None else parse_agy_json_output(stdout_text)
         elapsed = round(time.monotonic() - started, 2)
         after_git = await git_status_snapshot(request.cwd) if before_git is not None else None
         changed_files = diff_git_snapshots(before_git, after_git)
@@ -357,21 +591,22 @@ async def execute_agy(config: ServerConfig, request: AgyRequest) -> dict[str, An
                 )
             return {
                 "ok": ok,
-                "conversation_id": parsed.get("conversation_id") or request.conversation_id,
+                "conversation_id": parsed.get("conversation_id") or discovered_conv_id or request.conversation_id,
                 "status": raw_status,
                 "response": parsed.get("response") or "",
                 "changed_files": changed_files,
-                "duration_seconds": parsed.get("duration_seconds") if parsed.get("duration_seconds") is not None else elapsed,
+                "duration_seconds": (
+                    parsed.get("duration_seconds") if parsed.get("duration_seconds") is not None else elapsed
+                ),
                 "num_turns": parsed.get("num_turns"),
                 "usage": parsed.get("usage"),
                 "error": error_msg,
             }
 
-        # Fallback when agy did not emit JSON
         if proc.returncode == 0:
             return {
                 "ok": True,
-                "conversation_id": request.conversation_id,
+                "conversation_id": discovered_conv_id or request.conversation_id,
                 "status": "SUCCESS",
                 "response": stdout_text.strip(),
                 "changed_files": changed_files,
@@ -384,7 +619,7 @@ async def execute_agy(config: ServerConfig, request: AgyRequest) -> dict[str, An
         err_detail = _tail_text(stderr_text) or _tail_text(stdout_text) or f"agy exited with code {proc.returncode}"
         return {
             "ok": False,
-            "conversation_id": request.conversation_id,
+            "conversation_id": discovered_conv_id or request.conversation_id,
             "status": "ERROR",
             "response": "",
             "changed_files": changed_files,
@@ -398,7 +633,7 @@ async def execute_agy(config: ServerConfig, request: AgyRequest) -> dict[str, An
 
 
 async def list_agy_models(config: ServerConfig, timeout_sec: int = 20) -> dict[str, Any]:
-    """Run `agy models` to report available models for F6 agy_info."""
+    """Run `agy models` to report available models for agy_info / doctor."""
     try:
         proc = await asyncio.create_subprocess_exec(
             config.agy_bin,

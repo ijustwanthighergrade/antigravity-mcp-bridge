@@ -11,7 +11,7 @@ import pytest
 from agy_mcp.audit import AuditLogger
 from agy_mcp.config import PolicyError, ServerConfig
 from agy_mcp.jobs import JobManager
-from agy_mcp.runner import AgyRequest
+from agy_mcp.runner import AgyRequest, ProgressUpdate
 
 
 @pytest.mark.asyncio
@@ -19,7 +19,10 @@ async def test_job_lifecycle_complete_and_list(tmp_path: Path) -> None:
     cfg = ServerConfig.from_env({"AGY_LOG_DIR": str(tmp_path / "logs"), "AGY_MAX_CONCURRENT_JOBS": "2"})
     audit = AuditLogger(cfg.log_dir)
 
-    async def fake_exec(_cfg: ServerConfig, req: AgyRequest) -> dict[str, Any]:
+    async def fake_exec(_cfg: ServerConfig, req: AgyRequest, on_progress=None) -> dict[str, Any]:
+        if on_progress:
+            on_progress(ProgressUpdate(step=0, message="Initialized session", conversation_id="conv-job-1"))
+            on_progress(ProgressUpdate(step=1, message="Step 1: running pytest", conversation_id="conv-job-1"))
         await asyncio.sleep(0.05)
         return {
             "ok": True,
@@ -41,6 +44,10 @@ async def test_job_lifecycle_complete_and_list(tmp_path: Path) -> None:
     await asyncio.sleep(0.15)
     status = mgr.get_status(job_id)
     assert status["status"] == "completed"
+    assert status["conversation_id"] == "conv-job-1"
+    assert status["latest_step"] == 1
+    assert status["latest_message"] == "Step 1: running pytest"
+    assert len(status["recent_events"]) == 2
     assert status["result"]["conversation_id"] == "conv-job-1"
 
     listing = mgr.get_status()
