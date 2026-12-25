@@ -9,6 +9,8 @@ Turn **Google Antigravity CLI (`agy`)** into a standard local **MCP (Model Conte
 
 > For deep-dive architecture, full tool schemas, security model, and troubleshooting, see the **[Project Wiki](https://github.com/ijustwanthighergrade/antigravity-mcp-bridge/wiki)**.
 
+![Architecture Overview](docs/assets/architecture-overview.png)
+
 ---
 
 ## Why Use It?
@@ -38,6 +40,8 @@ Verify your environment with the built-in diagnostic command:
 ```bash
 uv run agy-mcp doctor
 ```
+
+![Quick Start: agy-mcp doctor and setup](docs/assets/quickstart-setup-doctor.png)
 
 ### 2. Connect Your MCP Client (1 Command)
 
@@ -75,6 +79,8 @@ Prefer manual setup? Ready-to-copy templates are in [`examples/`](examples/):
 ---
 
 ## Everyday Usage Examples
+
+![Multi-Turn Collaboration Loop](docs/assets/workflow-loop-demo.png)
 
 Just talk naturally to Codex, Claude Code, Cursor, or VS Code Copilot:
 

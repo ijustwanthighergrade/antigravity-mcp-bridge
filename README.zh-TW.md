@@ -9,6 +9,8 @@
 
 > 想深入了解底層原理、完整工具參數與安全機制，請見 **[專案 Wiki](https://github.com/ijustwanthighergrade/antigravity-mcp-bridge/wiki)**。
 
+![系統架構總覽](docs/assets/architecture-overview.png)
+
 ---
 
 ## 為什麼需要它？
@@ -38,6 +40,8 @@ uv sync
 ```bash
 uv run agy-mcp doctor
 ```
+
+![快速上手：agy-mcp doctor 與 setup](docs/assets/quickstart-setup-doctor.png)
 
 ### 步驟 2：一鍵產生或寫入 Client 設定
 
@@ -75,6 +79,8 @@ uv run agy-mcp setup --client vscode --roots "<PATH_TO_YOUR_PROJECTS>" --target-
 ---
 
 ## 日常怎麼用？實戰對話範例
+
+![多代理協作閉環示範](docs/assets/workflow-loop-demo.png)
 
 裝好之後不需要背指令，直接對你的主力 AI 工具（Codex / Claude Code / Cursor 等）這樣講即可：
 
